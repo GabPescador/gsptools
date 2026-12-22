@@ -21,7 +21,8 @@ Imports:
         readr,
         ggplot2,
         forcats,
-        cowplot
+        cowplot,
+        jsonlite
 Depends:
       R (>= 2.10)
 LazyData: true
