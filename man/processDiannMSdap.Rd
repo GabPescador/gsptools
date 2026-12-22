@@ -2,7 +2,7 @@
 % Please edit documentation in R/processDiannMSdap.R
 \name{processDiannMSdap}
 \alias{processDiannMSdap}
-\title{Build the full DIA-NN -> MSDAP -> Shiny pipeline}
+\title{Build the full DIA-NN -> MSDAP -> SAINTq (optional) -> Shiny pipeline}
 \usage{
 processDiannMSdap(
   inputPath,
@@ -14,7 +14,7 @@ processDiannMSdap(
   fragpipeDir = inputPath,
   saintq = FALSE,
   templateAppPath = system.file("templates", "app.R", package = "gsptools"),
-  finalPath = file.path("/home/gd2417/ShinyApps", jobname)
+  finalPath = file.path("/home", Sys.info()[["user"]], "ShinyApps", jobname)
 )
 }
 \arguments{
@@ -22,21 +22,21 @@ processDiannMSdap(
 
 \item{outputPath}{Path where msdap_results/, plots/ and scripts/ are written.}
 
-\item{rawFiles}{Path where the raw vendor files are located.}
+\item{rawFiles}{Path where the raw files are located.}
 
 \item{jobname}{Job identifier, e.g. "PROT-1256". Used for output filenames and the final deploy path.}
 
-\item{species}{Species code used by app.R's gene-group logic. Defaults to "Hs".}
+\item{species}{Species used for all analyzes and gene lists in the Shinyapp. Options are "Hs" (human) and "Dr" (zebrafish). Defaults to "Hs".}
 
-\item{controlGroup}{Group used as the reference for the 40S/60S ribosome ratio plots. Defaults to "control"}
+\item{controlGroup}{Group name used as the reference for the 40S/60S ribosome ratio plots. Should match with the group column in sample_metadata.xlsx. Defaults to "control"}
 
 \item{fragpipeDir}{Directory where fragpipe .workflow file is. Default is inputPath.}
 
 \item{saintq}{Logical. If TRUE, run MSDAP with AP-MS settings and add a SAINTq step plus the AP-MS tabs in the Shiny app. Defaults to FALSE.}
 
-\item{templateAppPath}{Path to the master app.R template that gets customized per job.}
+\item{templateAppPath}{Path to the master app.R template that gets customized per job. Defaults to template in gsptools package.}
 
-\item{finalPath}{Where the finished Shiny app is deployed. Defaults to /home/gd2417/ShinyApps\if{html}{\out{<jobname>}}.}
+\item{finalPath}{Where the finished Shiny app is deployed. Defaults to /home/usr/ShinyApps\if{html}{\out{<jobname>}}.}
 }
 \value{
 Creates all scripts to import DIA-NN into msdap, post-process, and deploy the Shiny app.
@@ -47,11 +47,15 @@ MSDAP and into a ready-to-serve Shiny app, and chains them together with
 slurm dependencies so a single \verb{sbatch run_pipeline.sh} runs the whole
 thing in the correct order:
 \enumerate{
-\item msconvert   - raw files -> .mzML, staged next to report.tsv
+\item msconvert   - raw files -> .mzML
 \item msdap       - import_dataset_diann() + analysis_quickstart()
 2b. saintq (optional) - performs saintq analysis for AP-MS data
-\item postprocess - MSDAP output -> app.R's CSVs/PNGs/xlsx/zip
+\item postprocess - MSDAP + SAINTq (optional) output -> app.R's CSVs/PNGs/xlsx/zip
 \item assemble    - lays those files out at finalPath/{data,www}/ and
 writes a job-specific app.R
 }
+}
+\details{
+NOTE: Optimized for Stowers Institute HPC cluster utilizing SLURM. Paths might need changing
+if applying in different systems.
 }

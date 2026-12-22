@@ -1,6 +1,6 @@
 Package: gsptools
 Title: R package for personal and general use custom functions
-Version: 0.1.0
+Version: 0.1.1
 Authors@R: 
     person(given = "Gabriel",
            family = "da Silva Pescador",
@@ -22,6 +22,30 @@ Imports:
         ggplot2,
         forcats,
         cowplot,
+        jsonlite,
+        ComplexHeatmap,
+        FactoMineR,
+        RaMS,
+        circlize,
+        data.table,
+        factoextra,
+        ggrastr,
+        ggrepel,
+        glue,
+        gridExtra,
+        here,
+        limma,
+        matrixStats,
+        patchwork,
+        purrr,
+        readxl,
+        scales,
+        snakecase,
+        stringr,
+        tibble,
+        tidyr,
+        writexl,
+        zip,
         jsonlite
 Depends:
       R (>= 2.10)
