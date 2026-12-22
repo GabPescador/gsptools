@@ -2,14 +2,14 @@
 #'
 #' This function generates a slurm script to convert raw vendor files (.raw,
 #' .wiff/.wiff2, .d) to .mzML via msconvert (Singularity + Wine), then copies
-#' the resulting .mzML files into the MSDAP input directory.
+#' the resulting .mzML files into the input directory.
 #' It is a helper function for the processDiannMSdap.R function and MUST run
 #' BEFORE generateMsdapScript.R, since MSDAP's QC report expects the .mzML
 #' files to sit alongside report.tsv in `inputPath`.
 #'
 #' @param rawFiles Path where your raw files are located.
-#' @param inputPath Path where input files are stored for processDiannMSdap.R function. Uses parent directory to this to save logs on a log folder.
-#' @param jobName Name for the job submission. Defaults to "msconvert".
+#' @param inputPath Path where input files are stored for processDiannMSdap.R function.
+#' @param jobName Name for the slurm job submission. Defaults to "msconvert".
 #' @param cpus Integer for how many cpus should be used for the submission. Defaults to 15.
 #' @param mem How much memory should be allocated for the submission. This should be an integer followed by G, like 50G. Defaults to 100G.
 #' @param time How much time should be requested for the submission. This should be integers with the following pattern: Days-Hours:Minutes:Seconds. Defaults to 1 day (01-00:00:00).
@@ -18,112 +18,130 @@
 #' @noRd
 
 generateMsconvertScript <- function(rawFiles,
-                                     inputPath,
-                                     jobName = "msconvert",
-                                     cpus = 15, mem = "100G",
-                                     time = "01-00:00:00") {
+                                    inputPath,
+                                    jobName = "msconvert",
+                                    cpus = 15,
+                                    mem = "100G",
+                                    time = "01-00:00:00") {
 
   log_dir <- file.path(dirname(inputPath), "logs")
   dir.create(log_dir, recursive = TRUE, showWarnings = FALSE)
 
-  glue::glue(r'(
+  glue::glue(r'---(
 #!/bin/bash
 #SBATCH --job-name=<<jobName>>
 #SBATCH --cpus-per-task=<<cpus>>
 #SBATCH --mem=<<mem>>
 #SBATCH --time=<<time>>
-#SBATCH --output="<<log_dir>>/%j_%A_%a.out"
-#SBATCH --error="<<log_dir>>/%j_%A_%a.err"
+#SBATCH --output="<<log_dir>>/%j.out"
+#SBATCH --error="<<log_dir>>/%j.err"
 #SBATCH --mail-type=ALL
 
 cd <<dirname(inputPath)>>
 mkdir -p <<log_dir>>
 
-trap "cp <<log_dir>>/$SLURM_JOB_ID* <<log_dir>>/" EXIT
-
 # --- Config ---
 MSCONVERT="/opt/apps/dev/containers/msconvert/1.0/pwiz-skyline-i-agree-to-the-vendor-licenses_latest.sif"
-DIR_RAW=${1:-"<<rawFiles>>"}
-DIR_MZML=<<inputPath>>
+DIR_RAW="${1:-"<<rawFiles>>"}"
+DIR_MZML="<<inputPath>>"
+DIR_RAW="${DIR_RAW%/}"      # strip trailing slashes so relative paths are clean
+DIR_MZML="${DIR_MZML%/}"
 
-# --- Pre-check: skip the entire find/convert/stage block if every raw file
-#     already has a staged mzML counterpart in 4_input. Avoids re-running
-#     msconvert on a job that's already fully done. ---
-RAW_COUNT=$(find "$DIR_RAW" \( -name '*.raw' -o -name '*.RAW' -o -name '*.wiff' -o -name '*.wiff2' -o -type d -name '*.d' \) | wc -l)
-STAGED_COUNT=$(find "$DIR_MZML" -maxdepth 1 -name '*.mzML' | wc -l)
- 
-if [ "$RAW_COUNT" -gt 0 ] && [ "$STAGED_COUNT" -ge "$RAW_COUNT" ]; then
-  echo "Found $RAW_COUNT raw files and $STAGED_COUNT mzML already staged in $DIR_MZML - skipping conversion entirely."
-else
-  echo "Starting msconvert ($RAW_COUNT raw files found, $STAGED_COUNT already staged)..."
+# A finished mzML is non-empty and ends with the index closing tag
+# (assumes msconvert's default indexed output, i.e. no --noindex).
+# This also catches truncated files left behind by older runs.
+is_done() { [ -s "$1" ] && tail -c 200 "$1" | grep -q "</indexedmzML>"; }
 
-# --- Convert every supported raw format found under DIR_RAW ---
-echo "Starting msconvert..."
+# --- Remove temp folders left behind by a previously killed job ---
+find "$DIR_MZML" -type d -name '.partial.*' -exec rm -rf {} + 2>/dev/null
 
-# Manifest of exactly the mzML paths this run's raw/wiff/.d files map to -
-# used below to stage only those files, so any unrelated mzML sitting under
-# DIR_RAW (e.g. *_diatracer.mzML from another search engine) never gets
-# copied into the MSDAP input folder just because it matches *.mzML.
-MANIFEST=$(mktemp)
+# --- 1) List every supported raw input (null-delimited: safe for spaces) ---
+RAW_FILES=()
+while IFS= read -r -d '' f; do
+  RAW_FILES+=("$f")
+done < <(find "$DIR_RAW" \( -name '*.raw' -o -name '*.RAW' -o -name '*.wiff' -o -name '*.wiff2' -o -type d -name '*.d' \) -print0)
 
-find "$DIR_RAW" \( -name '*.raw' -o -name '*.RAW' -o -name '*.wiff' -o -name '*.wiff2' -o -type d -name '*.d' \) | while read -r f; do
+if [ "${#RAW_FILES[@]}" -eq 0 ]; then
+  echo "ERROR: no raw files found under $DIR_RAW" >&2
+  exit 1
+fi
 
-  # Mirror the input's subpath under DIR_RAW into DIR_MZML, so same-named
-  # files from different subfolders of DIR_RAW don't collide/overwrite.
-  relpath="${f#$DIR_RAW}"
+# --- 2) Map each raw file to the mzML it should produce. The subpath under
+#        DIR_RAW is mirrored into DIR_MZML so same-named files from different
+#        subfolders don't collide. EXPECTED[i] belongs to RAW_FILES[i]. ---
+EXPECTED=()
+for f in "${RAW_FILES[@]}"; do
+  relpath="${f#"$DIR_RAW"/}"
+  EXPECTED+=("$DIR_MZML/${relpath%.*}.mzML")
+done
 
-  if [[ "$f" == *.raw || "$f" == *.RAW || "$f" == *.wiff || "$f" == *.wiff2 ]]; then
-    # Thermo/Sciex: swap extension for .mzML, rooted in DIR_MZML
-    f2="$DIR_MZML/${relpath%.*}.mzML"
+# --- 3) Check the output folder first: which files still need converting? ---
+TODO=()
+for i in "${!RAW_FILES[@]}"; do
+  is_done "${EXPECTED[$i]}" || TODO+=("$i")
+done
+echo "${#RAW_FILES[@]} raw inputs; ${#TODO[@]} need conversion"
+if [ "${#TODO[@]}" -eq 0 ]; then
+  echo "All mzML files already present - skipping conversion."
+fi
 
-    if [ ! -f "$f2" ]; then
-      outdir=$(dirname "$f2")
-      mkdir -p "$outdir"
-      singularity exec -B /home/gd2417/mywineprefix:/mywineprefix "$MSCONVERT" \
-        mywine msconvert --64 --zlib --filter "msLevel 1-1" --outdir "$outdir" "$f"
-      echo "Converted $f to $f2"
-    else
-      echo "Skipping $f as $f2 already exists"
+# --- 4) Convert missing files: temp folder first, move into place on success ---
+FAILS=0
+for i in "${TODO[@]}"; do
+  f="${RAW_FILES[$i]}"
+  f2="${EXPECTED[$i]}"
+  outdir=$(dirname "$f2")
+  mkdir -p "$outdir"
+  tmpdir=$(mktemp -d "$outdir/.partial.XXXXXX")
+
+  # Bruker .d needs ion mobility spectra combined
+  EXTRA=()
+  [[ "$f" == *.d ]] && EXTRA=(--combineIonMobilitySpectra)
+
+  ok=0
+  echo "Converting $f"
+  if singularity exec -B /home/gd2417/mywineprefix:/mywineprefix "$MSCONVERT" \
+       mywine msconvert --64 --zlib "${EXTRA[@]}" --filter "msLevel 1-1" \
+       --outdir "$tmpdir" "$f"; then
+    # Wine can exit 0 without writing anything, so also require exactly one output
+    produced=()
+    while IFS= read -r p; do produced+=("$p"); done < <(find "$tmpdir" -maxdepth 1 -name '*.mzML')
+    if [ "${#produced[@]}" -eq 1 ] && [ -s "${produced[0]}" ]; then
+      mv "${produced[0]}" "$f2" && ok=1    # rename to the expected name (atomic: same folder)
     fi
-    echo "$f2" >> "$MANIFEST"
+  fi
+  rm -rf "$tmpdir"
 
-  elif [[ "$f" == *.d ]]; then
-    # Bruker: append .mzML to the directory name, rooted in DIR_MZML
-    f2="$DIR_MZML/${relpath}.mzML"
-
-    if [ ! -f "$f2" ]; then
-      outdir=$(dirname "$f2")
-      mkdir -p "$outdir"
-      singularity exec -B /home/gd2417/mywineprefix:/mywineprefix "$MSCONVERT" \
-        mywine msconvert --64 --zlib --combineIonMobilitySpectra --filter "msLevel 1-1" --outdir "$outdir" "$f"
-      echo "Converted $f to $f2"
-    else
-      echo "Skipping $f as $f2 already exists"
-    fi
-    echo "$f2" >> "$MANIFEST"
+  if [ "$ok" -eq 1 ]; then
+    echo "Converted $f -> $f2"
+  else
+    echo "FAILED: $f" >&2
+    FAILS=$((FAILS + 1))
   fi
 done
 
-# --- Stage only the mzML files converted above next to report.tsv, so MSDAP
-#     QC can find them (unrelated mzML files elsewhere under DIR_RAW are left
-#     untouched) ---
-DEST="<<inputPath>>"
-mkdir -p "$DEST"
-while IFS= read -r f2; do
-  dest_file="$DEST/$(basename "$f2")"
-  if [ -f "$f2" ]; then
-    if [ -f "$dest_file" ]; then
-      echo "Skipping staging of $f2 as $dest_file already exists"
+# --- 5) Stage mzML files in inputPath. Only files mapped from this run's raw
+#        inputs are touched, never unrelated mzML such as *_diatracer.mzML. ---
+for f2 in "${EXPECTED[@]}"; do
+  dest_file="$DIR_MZML/$(basename "$f2")"
+  [ "$f2" -ef "$dest_file" ] && continue
+  if is_done "$f2"; then
+    if [ -e "$dest_file" ]; then
+      echo "WARNING: $dest_file already exists, not overwriting with $f2" >&2
     else
-      cp "$f2" "$DEST/"
+      cp "$f2" "$dest_file"
     fi
   fi
-done < "$MANIFEST"
-rm -f "$MANIFEST"
-fi
+done
+
+# --- 6) Final verification: every expected mzML must exist and be complete ---
+MISSING=0
+for f2 in "${EXPECTED[@]}"; do
+  is_done "$f2" || { echo "MISSING/INCOMPLETE: $f2" >&2; MISSING=$((MISSING + 1)); }
+done
 
 echo "========================================="
-echo "Done!"
+echo "Raw inputs: ${#RAW_FILES[@]} | converted this run: $(( ${#TODO[@]} - FAILS )) | failed: $FAILS | missing at end: $MISSING"
 echo "End time: $(date)"
 echo "========================================="
 echo "Resource usage:"
@@ -133,5 +151,12 @@ sacct -j $SLURM_JOB_ID \
 
 command -v job_stats && job_stats $SLURM_JOB_ID | sed "s/\x1B\[[0-9;]*m//g"
 echo "========================================="
-  )', .open = "<<", .close = ">>")
+
+# Non-zero exit makes the afterok dependency block msdap
+if [ "$FAILS" -ne 0 ] || [ "$MISSING" -ne 0 ]; then
+  echo "ERROR: msconvert step incomplete" >&2
+  exit 1
+fi
+exit 0
+  )---', .open = "<<", .close = ">>")
 }

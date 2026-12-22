@@ -10,7 +10,10 @@ processDiannMSdap(
   rawFiles,
   jobname,
   species = "Hs",
-  templateAppPath = system.file("templates", "app.r", package = "gsptools"),
+  controlGroup = "control",
+  fragpipeDir = inputPath,
+  saintq = FALSE,
+  templateAppPath = system.file("templates", "app.R", package = "gsptools"),
   finalPath = file.path("/home/gd2417/ShinyApps", jobname)
 )
 }
@@ -25,9 +28,15 @@ processDiannMSdap(
 
 \item{species}{Species code used by app.R's gene-group logic. Defaults to "Hs".}
 
+\item{controlGroup}{Group used as the reference for the 40S/60S ribosome ratio plots. Defaults to "control"}
+
+\item{fragpipeDir}{Directory where fragpipe .workflow file is. Default is inputPath.}
+
+\item{saintq}{Logical. If TRUE, run MSDAP with AP-MS settings and add a SAINTq step plus the AP-MS tabs in the Shiny app. Defaults to FALSE.}
+
 \item{templateAppPath}{Path to the master app.R template that gets customized per job.}
 
-\item{finalPath}{Where the finished Shiny app is deployed. Defaults to /home/gd2417/\if{html}{\out{<jobname>}}.}
+\item{finalPath}{Where the finished Shiny app is deployed. Defaults to /home/gd2417/ShinyApps\if{html}{\out{<jobname>}}.}
 }
 \value{
 Creates all scripts to import DIA-NN into msdap, post-process, and deploy the Shiny app.
@@ -40,6 +49,7 @@ thing in the correct order:
 \enumerate{
 \item msconvert   - raw files -> .mzML, staged next to report.tsv
 \item msdap       - import_dataset_diann() + analysis_quickstart()
+2b. saintq (optional) - performs saintq analysis for AP-MS data
 \item postprocess - MSDAP output -> app.R's CSVs/PNGs/xlsx/zip
 \item assemble    - lays those files out at finalPath/{data,www}/ and
 writes a job-specific app.R

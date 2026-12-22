@@ -18,7 +18,8 @@ generatePipelineSh <- function(scriptPaths, inputPath) {
   steps <- lapply(seq_along(scriptPaths), function(i) {
     name     <- toupper(names(scriptPaths)[i])
     var_name <- paste0("JOB", i)
-    dep      <- if (i == 1) "" else paste0("--dependency=afterok:$JOB", i - 1, " ")
+    dep      <- dep <- if (i == 1) "" else
+      paste0("--dependency=afterok:$JOB", i - 1, " --kill-on-invalid-dep=yes ")
 
     paste0(
       "# Step ", i, ": ", name, "\n",
@@ -33,12 +34,13 @@ generatePipelineSh <- function(scriptPaths, inputPath) {
   glue::glue(r'(
 #!/bin/bash
 #SBATCH --job-name=pipeline_sh
-#SBATCH --cpus-per-task=15
-#SBATCH --mem=100
-#SBATCH --time=01-00:00:00
+#SBATCH --cpus-per-task=1
+#SBATCH --mem=1
+#SBATCH --time=00-00:30:00
 #SBATCH --output="<<log_dir>>/%j_%A_%a.out"
 #SBATCH --error="<<log_dir>>/%j_%A_%a.err"
-#SBATCH --mail-type=ALL
+#SBATCH --mail-type=END,FAIL
+#SBATCH --mail-user=gd2417@stowers.org
 
 echo "Submitting pipeline..."
 echo "Start time: $(date)"

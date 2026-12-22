@@ -10,15 +10,19 @@
 #' @param templateAppPath Path to the master app.R (the reusable Shiny app template).
 #' @param jobname Job identifier, e.g. "PROT-1256".
 #' @param species Species code used by app.R's gene-group logic, e.g. "Hs" or "Dr".
-#' @param finalPath Destination root for the deployed app. Defaults to /home/gd2417/<jobname>.
+#' @param saintq Logical. TRUE if saintq results were produced (enables the AP-MS tabs in app.R). Default to FALSE.
+#' @param controlGroup Group name (sample name without the replicate suffix) used as the reference for the 40S/60S ribosome ratio plots, e.g. "control" or "ctrl".
+#' @param finalPath Destination root for the deployed app. Defaults to /home/gd2417/ShinyApps/<jobname>.
 #' @return Invisibly returns `finalPath`. Called for its side effect of writing files to disk.
 #' @keywords internal
-#' @noRd
+#' @export
 
 generateShinyAppScript <- function(outputPath,
-                                   templateAppPath = system.file("templates", "app.r", package = "gsptools"),
+                                   templateAppPath = system.file("templates", "app.R", package = "gsptools"),
                                    jobname,
                                    species = "Hs",
+                                   saintq = FALSE,
+                                   controlGroup = "control",
                                    finalPath = file.path("/home/gd2417/ShinyApps", jobname)) {
 
   # --- 1) Create destination folder structure ---
@@ -30,7 +34,7 @@ generateShinyAppScript <- function(outputPath,
   # --- 2) Copy tables + combined results into data/ ---
   table_files <- list.files(
     paste0(outputPath, "/tables/"),
-    pattern    = paste0("^", jobname, "_(BasicStats|NormalizedAbundances|DEA_long|UniqueProteins|results)\\.(csv|xlsx|zip)$"),
+    pattern = paste0("^", jobname, "_(BasicStats|NormalizedAbundances|DEA_long|SAINT_long|UniqueProteins|results|run_info)\\.(csv|xlsx|zip|json)$"),
     full.names = TRUE
   )
   if (length(table_files) == 0) {
@@ -65,6 +69,17 @@ generateShinyAppScript <- function(outputPath,
   app_lines <- sub('^species <- .*',
                    sprintf('species <- "%s" # set per job by generateShinyAppScript', species), app_lines)
 
+  if (!any(grepl('^saintq_mode <- ', app_lines))) {
+    stop("templateAppPath has no line starting with 'saintq_mode <- ' - cannot customize it. Check ", templateAppPath)
+  }
+  app_lines <- sub('^saintq_mode <- .*',
+                   sprintf('saintq_mode <- %s # set per job by generateShinyAppScript', saintq), app_lines)
+
+  # AP-MS app needs its table: fail now rather than at app launch
+  if (saintq && !file.exists(file.path(data_dir, paste0(jobname, "_SAINT_long.csv")))) {
+    stop("saintq = TRUE but ", jobname, "_SAINT_long.csv was not staged into ", data_dir)
+  }
+
   app_out_path <- file.path(finalPath, "app.R")
   writeLines(app_lines, app_out_path)
 
@@ -80,21 +95,27 @@ generateShinyAppScript <- function(outputPath,
          "or check for a stale assemble_shinyapp.R in outputPath/scripts/.")
   }
 
-chmod_recursive <- function(path, mode = "0777") {
-  targets <- c(
-    path,
-    list.files(path, recursive = TRUE, full.names = TRUE,
-               all.files = TRUE, include.dirs = TRUE, no.. = TRUE)
-  )
-  Sys.chmod(targets, mode = mode, use_umask = FALSE)
-}
+  chmod_recursive <- function(path, dir_mode = "0755", file_mode = "0644") {
+    stopifnot(dir.exists(path))
 
-chmod_recursive(file.path("/home/gd2417/ShinyApps", jobname))
+    targets <- c(
+      path,
+      list.files(path, recursive = TRUE, full.names = TRUE,
+                 all.files = TRUE, include.dirs = TRUE, no.. = TRUE)
+    )
+
+    is_dir <- dir.exists(targets)
+    Sys.chmod(targets[is_dir],  mode = dir_mode,  use_umask = FALSE)
+    Sys.chmod(targets[!is_dir], mode = file_mode, use_umask = FALSE)
+  }
+
+chmod_recursive(file.path(finalPath))
 
   message("=== Shiny app assembled at ", finalPath, " ===")
   message("  data/ : ", length(table_files), " file(s)")
   message("  www/  : ", length(chromatogram_files), " chromatogram(s)")
-  message("  app.R written for jobname = ", jobname, ", species = ", species)
+  message("  app.R written for jobname = ", jobname, ", species = ", species,
+          ", control_group = ", controlGroup, saintq = ", saintq")
 
   invisible(finalPath)
 }
